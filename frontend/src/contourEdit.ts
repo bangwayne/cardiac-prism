@@ -1,4 +1,5 @@
 import { lassoSpans } from './lasso';
+import { ContourSnapper, type SnapTarget } from './contourSnap';
 
 export type XY = [number, number];
 export type Span = [number, number, number, number];
@@ -6,7 +7,7 @@ export type ContourPlane = { width: number; height: number; mask: Uint8Array; im
   other: Uint8Array; protected: Uint8Array };
 export type ContourSelection = { points: XY[]; anchor: number; distance: number };
 export type ContourPreview = { points: XY[]; original: XY[]; spans: Span[];
-  bounds: [number, number, number, number]; valid: boolean; reason: string; assisted: boolean };
+  bounds: [number, number, number, number]; valid: boolean; reason: string; assisted: boolean; targets: SnapTarget[]; snapBlocked: boolean };
 
 /** Trace pixel-cell edges, retaining separate inner and outer loops. */
 export function boundaries(mask: Uint8Array, width: number, height: number): XY[][] {
@@ -76,12 +77,12 @@ function countRegions(mask: Uint8Array, width: number, height: number, foregroun
 export class ContourGesture {
   readonly original: XY[];
   private weights: number[];
-  private gradient: Float32Array;
-  private scale: number;
+  private snapper: ContourSnapper;
+  private oldFill: Uint8Array;
   private topology: string;
   private untouchedBoundary: number[];
   constructor(readonly plane: ContourPlane, readonly selection: ContourSelection, readonly radius: number) {
-    const { mask, width: w, height: h, image } = plane;
+    const { mask, width: w, height: h } = plane;
     this.original = selection.points;
     const fixed = new Set<number>();
     for (const loop of boundaries(mask, w, h)) {
@@ -99,44 +100,19 @@ export class ContourGesture {
       const u = Math.min(1, distance / Math.max(2, radius));
       return (1 - u * u) ** 2;
     });
-    this.gradient = new Float32Array(w * h);
-    const samples: number[] = [];
-    for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
-      const i = y * w + x;
-      const g = Math.hypot(image[i + 1] - image[i - 1], image[i + w] - image[i - w]);
-      this.gradient[i] = Number.isFinite(g) ? g : 0;
-      if ((x + y * w) % 7 === 0) samples.push(this.gradient[i]);
-    }
-    samples.sort((a, b) => a - b);
-    this.scale = Math.max(1e-6, samples[Math.floor(samples.length * .95)] ?? 1);
+    this.snapper = new ContourSnapper(plane);
+    this.oldFill = new Uint8Array(w * h);
+    for (const [y, start, end] of lassoSpans(this.original, w, h)) this.oldFill.fill(1, y * w + start, y * w + end);
     this.topology = `${countRegions(mask, w, h, true)}:${countRegions(mask, w, h, false)}`;
   }
 
   move(delta: XY, smart: boolean): ContourPreview {
-    const { width: w, height: h, mask, other, protected: locked } = this.plane;
+    const { width: w, height: h } = this.plane;
     const distance = Math.hypot(...delta), limit = Math.max(3, this.radius / 2);
     const ratio = Math.min(1, limit / Math.max(distance, 1e-6));
-    let assisted = false;
     const points = this.original.map((p, i): XY => {
       const weight = this.weights[i];
-      let x = p[0] + delta[0] * ratio * weight, y = p[1] + delta[1] * ratio * weight;
-      if (smart && weight > .15 && distance > 1.5) {
-        const score = (px: number, py: number) => {
-          const ix = Math.round(px), iy = Math.round(py);
-          if (ix < 1 || ix >= w - 1 || iy < 1 || iy >= h - 1) return 0;
-          const k = iy * w + ix;
-          const edge = other[k] !== other[k - 1] || other[k] !== other[k + 1] || other[k] !== other[k - w] || other[k] !== other[k + w];
-          const imageScore = Math.min(2, this.gradient[k] / this.scale);
-          return Math.max(imageScore, edge ? 1.2 : 0);
-        };
-        let best = score(x, y) + .25, offset: XY = [0, 0];
-        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
-          const value = score(x + dx, y + dy) - .25 * Math.hypot(dx, dy);
-          if (value > best && value > .7) { best = value; offset = [dx, dy]; }
-        }
-        x += offset[0] * .65 * weight; y += offset[1] * .65 * weight;
-        assisted ||= !!(offset[0] || offset[1]);
-      }
+      const x = p[0] + delta[0] * ratio * weight, y = p[1] + delta[1] * ratio * weight;
       return [Math.max(-.5, Math.min(w - .5, x)), Math.max(-.5, Math.min(h - .5, y))];
     });
     // Smooth only the displacement, never an untouched original boundary.
@@ -146,17 +122,33 @@ export class ContourGesture {
       return [0, 1].map(axis => this.original[i][axis] + .6 * (p[axis] - this.original[i][axis]) +
         .2 * (points[before][axis] - this.original[before][axis]) + .2 * (points[after][axis] - this.original[after][axis])) as XY;
     });
-    const oldFill = new Uint8Array(w * h), newFill = new Uint8Array(w * h);
-    for (const [y, start, end] of lassoSpans(this.original, w, h)) oldFill.fill(1, y * w + start, y * w + end);
-    for (const [y, start, end] of lassoSpans(smooth, w, h)) newFill.fill(1, y * w + start, y * w + end);
+    const captured = smart && distance > .3 && distance <= limit + 4.5 ? this.snapper.apply(smooth, this.weights) : null;
+    if (!captured) this.snapper.reset();
+    let chosen = captured?.points ?? smooth, targets = captured?.targets ?? [], snapBlocked = false;
+    let patch = this.rasterize(chosen);
+    if (!patch.valid && targets.length) {
+      chosen = smooth; targets = []; snapBlocked = true; this.snapper.reset();
+      patch = this.rasterize(chosen);
+    }
+    return { ...patch, points: chosen, original: this.original, targets, snapBlocked,
+      assisted: patch.valid && targets.length > 0 };
+  }
+
+  private rasterize(points: XY[]): Pick<ContourPreview, 'spans' | 'bounds' | 'valid' | 'reason'> {
+    const { width: w, height: h, mask, protected: locked } = this.plane;
+    const newFill = new Uint8Array(w * h), oldFill = this.oldFill;
+    for (const [y, start, end] of lassoSpans(points, w, h)) newFill.fill(1, y * w + start, y * w + end);
     const result = mask.slice();
     const spans: Span[] = [];
-    let x0 = w, y0 = h, x1 = 0, y1 = 0;
+    let x0 = w, y0 = h, x1 = 0, y1 = 0, protectedHits = 0;
     for (let y = 0; y < h; y++) {
       let start = -1, value = 0;
       for (let x = 0; x <= w; x++) {
         const i = y * w + x;
-        if (x < w && oldFill[i] !== newFill[i]) result[i] = mask[i] ? 0 : locked[i] ? 0 : 1;
+        if (x < w && oldFill[i] !== newFill[i]) {
+          if (!mask[i] && locked[i]) protectedHits++;
+          result[i] = mask[i] ? 0 : locked[i] ? 0 : 1;
+        }
         const changed = x < w && result[i] !== mask[i];
         if (start >= 0 && (!changed || value !== result[i])) {
           spans.push([y, start, x, value]); x0 = Math.min(x0, start); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = y + 1; start = -1;
@@ -164,9 +156,10 @@ export class ContourGesture {
         if (changed && start < 0) { start = x; value = result[i]; }
       }
     }
-    const valid = this.untouchedBoundary.every(i => result[i] === mask[i]) &&
+    const valid = protectedHits === 0 && this.untouchedBoundary.every(i => result[i] === mask[i]) &&
       `${countRegions(result, w, h, true)}:${countRegions(result, w, h, false)}` === this.topology;
-    return { points: smooth, original: this.original, spans, bounds: [x0, y0, x1, y1], valid,
-      reason: valid ? '' : 'Move less to keep the inner and outer boundaries separate.', assisted };
+    return { spans, bounds: [x0, y0, x1, y1], valid,
+      reason: valid ? '' : protectedHits ? 'Locked mask pixels block this move. Stay on the boundary or unlock the structure.' :
+        'Move less to keep the inner and outer boundaries separate.' };
   }
 }

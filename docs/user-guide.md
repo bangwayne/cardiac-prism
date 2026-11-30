@@ -145,7 +145,9 @@ Whole-study jobs show preparation and per-GPU progress. The first job on a GPU t
 
 Select an organ, choose **Contour edit** (shortcut **C**), and point near the boundary you want to adjust. A yellow highlight identifies the local section. Drag inward or outward, then release to apply. Each gesture affects only the current frame and acquisition layer. **Esc** cancels an unfinished move; **Undo** restores the entire edit, including any overwritten labels.
 
-**Smart assist** gently attracts the dragged section toward a nearby image edge or another organ's mask boundary. It is enabled by default and can be switched off. It is a local aid, not a new model prediction or a guarantee of anatomical accuracy. **− / +** or **Ctrl + wheel** changes the affected boundary length. Moves are bounded; use several small drags for a larger correction. A move that joins, splits, closes, or reaches another contour is rejected; use Brush or Lasso when deliberately changing topology. MYO inner and outer contours are selected separately.
+**Smart assist** captures another organ's mask boundary or a clear image edge within about **3 original image pixels** of the dragged section. The captured section turns green, with small target markers and **Snapped to mask boundary** or **Snapped to image edge**. Move farther away to release it. **No nearby edge captured** means the tool is following your manual drag. Turn Smart assist off for fully manual adjustment.
+
+Mask edges take priority when nearby; image-edge capture requires a consistent local intensity transition and may remain inactive on weak or noisy boundaries. It does not identify anatomical structures or guarantee that a visible edge is the correct anatomical boundary. **− / +** or **Ctrl + wheel** changes the affected boundary length. Moves are bounded; use several small drags for a larger correction. MYO inner and outer contours are selected separately. An unsafe snap falls back to the manual move; moves that join, split, close, or reach another contour are rejected. Use Brush or Lasso when deliberately changing topology.
 
 ### Optional LV filling from MYO
 

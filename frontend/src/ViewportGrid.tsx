@@ -406,14 +406,21 @@ export default function ViewportGrid(props: Props) {
       {name === 'native' && props.tool === 'contour' && contourHover && <g data-testid="contour-preview">
         <polyline fill="none" stroke="#ffffff" strokeOpacity=".55" strokeDasharray="4 4" strokeWidth="1.5"
           points={contourHover.points.map(([x, y]) => viewer.current!.indexToCanvas(name, [x, y, props.position[2]]).join(',')).join(' ')} />
-        <polyline fill="none" stroke={contourPreview && !contourPreview.valid ? '#ff9d8f' : '#ffe28a'} strokeWidth="2.5"
+        <polyline fill="none" stroke={contourPreview && !contourPreview.valid ? '#ff9d8f' : contourPreview?.assisted ? '#69f5c6' : '#ffe28a'} strokeWidth="2.5"
           points={Array.from({ length: Math.min(contourHover.points.length, Math.ceil(props.contourRadius) * 2 + 1) }, (_, k) => {
             const index = (contourHover.anchor - Math.ceil(props.contourRadius) + k + contourHover.points.length) % contourHover.points.length;
             const [x, y] = (contourPreview?.points ?? contourHover.points)[index];
             return viewer.current!.indexToCanvas(name, [x, y, props.position[2]]).join(',');
           }).join(' ')} />
-        {contourPreview && <text x="14" y={height - 34} fill={contourPreview.valid ? '#ffe28a' : '#ff9d8f'} fontSize="14">
-          {contourPreview.reason || (contourPreview.assisted ? 'Smart assist · release to apply' : 'Release to apply · Esc to cancel')}</text>}
+        {contourPreview?.valid && contourPreview.targets.map(target => {
+          const [x,y] = viewer.current!.indexToCanvas(name,[...target.point,props.position[2]]);
+          return <circle key={target.index} cx={x} cy={y} r="2" fill="#69f5c6" data-testid="contour-snap-target" />;
+        })}
+        {contourPreview && <text x="14" y={height - 34} fill={!contourPreview.valid ? '#ff9d8f' : contourPreview.assisted ? '#69f5c6' : '#ffe28a'} fontSize="14" data-testid="contour-snap-status">
+          {contourPreview.reason || (contourPreview.assisted ?
+            `Snapped to ${contourPreview.targets.some(target => target.kind === 'mask') ? 'mask boundary' : 'image edge'} · release to apply` :
+            contourPreview.snapBlocked ? 'Snap blocked to protect contours · manual move' :
+            props.smartAssist ? 'No nearby edge captured · manual move' : 'Manual move · release to apply · Esc to cancel')}</text>}
       </g>}
       <g data-testid={`patient-orientation-${name}`} className="patient-orientation-markers" fill="#e8f4fb"
         fontSize={14} fontWeight={700} paintOrder="stroke" stroke="#071019" strokeWidth={4} strokeLinejoin="round">

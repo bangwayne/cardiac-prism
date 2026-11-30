@@ -203,7 +203,7 @@ export function Inspector(props: RightProps) {
           <span>Size: <strong>{props.contourRadius} px</strong></span>
           <button aria-label="Increase boundary edit size" disabled={props.contourRadius >= 40}
             onClick={() => props.onContourRadius(props.contourRadius+1)}><Plus size={18}/></button></div>
-        <p className="muted-help">Ctrl + wheel adjusts the affected boundary length. Smart assist gently follows nearby image or mask edges.</p>
+        <p className="muted-help">Ctrl + wheel adjusts the affected boundary length. With Smart assist, move within 3 image pixels of a mask or clear image edge. Green marks show a captured edge; drag farther away to release.</p>
       </div>}
       {(props.selected === 2 || props.selected === 3) && <div className="lv-fill-options">
         <label className="checkbox-label"><input type="checkbox" checked={props.autoFillLV} disabled={props.busy}
