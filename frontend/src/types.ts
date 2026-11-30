@@ -18,6 +18,7 @@ export type Project = {
   revision: number; saved_revision: number; dirty: boolean; undo_count: number; redo_count: number;
   locked_frames?: number[];
   locked_slices?: [number, number][];
+  lv_fill?: { state: string; status: string | null };
   input_profile?: { schema_version: number; protocol: string; model_id: string; model_name: string;
     checkpoint_sha256: string | null; source_sha256: string; source_identity_verified: boolean;
     input_state: 'raw' | 'trusted_prepared'; model_input: { shape: number[]; expected_range: number[];
@@ -75,7 +76,7 @@ export type Health = {
     requested_device: string; hostname: string;
     available_devices: { id: string; name: string; memory_gb?: number }[] };
 };
-export type Tool = 'positive' | 'negative' | 'crosshair' | 'brush' | 'erase' | 'lasso' | 'pan' | 'zoom' | 'window';
+export type Tool = 'positive' | 'negative' | 'crosshair' | 'brush' | 'erase' | 'lasso' | 'contour' | 'pan' | 'zoom' | 'window';
 export type Index3 = [number, number, number];
 export type ViewName = 'native' | 'coronal' | 'sagittal' | 'volume';
 export type LayerSettings = {

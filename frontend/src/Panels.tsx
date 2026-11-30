@@ -2,7 +2,7 @@ import { useState } from 'react';
 import {
   Eye, EyeOff, LockKeyhole, LockKeyholeOpen, ChevronDown, BrainCircuit,
   WandSparkles, Download, Upload, ScanLine, Layers3, Check, CircleHelp,
-  CirclePlus, CircleMinus, Crosshair, Hand, ZoomIn, Contrast, Brush, Eraser, Lasso, Minus, Plus,
+  CirclePlus, CircleMinus, Crosshair, Hand, ZoomIn, Contrast, Brush, Eraser, Lasso, Minus, Plus, Spline,
 } from 'lucide-react';
 import type { Demo, GPUDevice, Health, LayerSettings, Project, Tool, StudyNotes as Notes } from './types';
 import StudyNotes from './StudyNotes';
@@ -16,6 +16,7 @@ export const tools: { id: Tool; name: string; key: string; icon: typeof CirclePl
   { id: 'brush', name: 'Brush', key: '4', icon: Brush },
   { id: 'erase', name: 'Erase', key: '5', icon: Eraser },
   { id: 'lasso', name: 'Lasso', key: 'L', icon: Lasso },
+  { id: 'contour', name: 'Contour edit', key: 'C', icon: Spline },
   { id: 'pan', name: 'Pan', key: '6', icon: Hand },
   { id: 'zoom', name: 'Zoom', key: '7', icon: ZoomIn },
   { id: 'window', name: 'Window', key: '8', icon: Contrast },
@@ -138,6 +139,9 @@ type RightProps = {
   project: Project; selected: number; tool: Tool; mode: 'organ_click' | 'click';
   brushRadius: number; windowRange: [number, number]; busy: boolean;
   lassoErase: boolean; onLassoErase: (erase: boolean) => void;
+  contourRadius: number; onContourRadius: (value: number) => void;
+  smartAssist: boolean; onSmartAssist: (value: boolean) => void;
+  autoFillLV: boolean; onAutoFillLV: (value: boolean) => void; onFillLV: () => void;
   onMode: (mode: 'organ_click' | 'click') => void; onBrushRadius: (radius: number) => void;
   onWindow: (range: [number, number]) => void; onAutomatic: () => void;
   onClear: (kind: 'clear-points' | 'clear-slice' | 'clear-all-masks-slice' | 'clear-all-masks-layer') => void;
@@ -181,6 +185,7 @@ export function Inspector(props: RightProps) {
       {sliceLocked && <div className="frame-protection-note" data-testid="frame-protection-note"><LockKeyhole size={13} /><span>Frame {props.project.time + 1}, layer {props.project.slice + 1} is protected for RV + MYO + LV. Unlock it in Edit History to modify masks or prompts. Browsing and export remain available.</span></div>}
       <div className="instruction-card">{props.tool === 'positive' ? <>Click <strong>inside</strong> the structure to include it.<br /><span>Shift + click adds an exclusion point.</span></> :
         props.tool === 'negative' ? <>Click an <strong>unwanted region</strong> to exclude it.</> :
+        props.tool === 'contour' ? <>Point near a boundary, then drag the highlighted part. Release to apply. Esc cancels. Only this frame and layer change.</> :
         props.tool === 'lasso' ? <>Drag a closed outline, then release to {props.lassoErase ? 'erase' : 'fill'} <strong>{structure.short}</strong> inside it on this frame and layer. Press Esc to cancel. Locked structures are preserved.</> :
         props.tool === 'brush' || props.tool === 'erase' ? <>Drag to {props.tool === 'brush' ? 'paint' : 'erase'} this structure on this slice.
           {props.tool === 'brush' && <> Your selected structure, <strong>{structure.short}</strong>, has highest painting priority and replaces other unlocked structures at painted pixels.</>} Your edits become the next AI refinement input.</> :
@@ -189,6 +194,29 @@ export function Inspector(props: RightProps) {
       {props.tool === 'lasso' && <div className="lasso-options" role="group" aria-label="Lasso operation">
         <button aria-pressed={!props.lassoErase} onClick={() => props.onLassoErase(false)}>Fill</button>
         <button aria-pressed={props.lassoErase} onClick={() => props.onLassoErase(true)}>Erase</button>
+      </div>}
+      {props.tool === 'contour' && <div className="contour-options">
+        <label className="checkbox-label"><input type="checkbox" checked={props.smartAssist}
+          onChange={event => props.onSmartAssist(event.target.checked)} /><span>Smart assist</span></label>
+        <div className="brush-size-control"><button aria-label="Decrease boundary edit size" disabled={props.contourRadius <= 3}
+          onClick={() => props.onContourRadius(props.contourRadius-1)}><Minus size={18}/></button>
+          <span>Size: <strong>{props.contourRadius} px</strong></span>
+          <button aria-label="Increase boundary edit size" disabled={props.contourRadius >= 40}
+            onClick={() => props.onContourRadius(props.contourRadius+1)}><Plus size={18}/></button></div>
+        <p className="muted-help">Ctrl + wheel adjusts the affected boundary length. Smart assist gently follows nearby image or mask edges.</p>
+      </div>}
+      {(props.selected === 2 || props.selected === 3) && <div className="lv-fill-options">
+        <label className="checkbox-label"><input type="checkbox" checked={props.autoFillLV} disabled={props.busy}
+          onChange={event => props.onAutoFillLV(event.target.checked)} /><span>Auto-fill LV from closed MYO</span></label>
+        <button className="secondary-button full-width" disabled={props.busy || sliceLocked || props.project.structures[1].locked || props.project.structures[2].locked}
+          onClick={props.onFillLV}>Fill LV now</button>
+        <p className="muted-help" role="status">{props.project.lv_fill?.state === 'manual' ? 'LV manually edited · automatic updates paused on this slice.' :
+          props.project.lv_fill?.status === 'open' ? 'MYO has no closed inner cavity · define LV manually.' :
+          props.project.lv_fill?.status === 'multiple_cavities' ? 'More than one cavity · define LV manually.' :
+          props.project.lv_fill?.status === 'conflict' ? 'The cavity intersects RV · automatic fill paused.' :
+          props.project.lv_fill?.status === 'locked' ? 'LV is locked · automatic fill paused.' :
+          props.project.lv_fill?.state === 'linked' ? 'LV follows MYO when auto-fill is enabled. Editing LV takes manual control.' :
+          'Fills a single closed inner cavity after MYO edits. Existing LV annotations are preserved.'}</p>
       </div>}
       {(props.tool === 'brush' || props.tool === 'erase') && <><div className="brush-size-control">
         <button aria-label="Decrease brush size" disabled={props.brushRadius === 0}

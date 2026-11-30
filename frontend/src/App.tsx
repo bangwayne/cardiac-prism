@@ -11,6 +11,7 @@ import { mergeMaskSlice } from './maskSlice';
 import { countFrameLocks, isSliceLocked, lockedSlices } from './lockScope';
 import { Inspector, StudyPanel, tools } from './Panels';
 import ViewportGrid from './ViewportGrid';
+import CinePreview from './CinePreview';
 import AnnotationTimeline from './AnnotationTimeline';
 import TemporalPropagation from './TemporalPropagation';
 import InputFormatGuide from './InputFormatGuide';
@@ -28,7 +29,8 @@ type LocalRefresh = { metadata: Project; previousRevision: number; time: number;
 type DeleteTarget = { kind: 'study'; id: string; name: string } | { kind: 'example'; name: string };
 
 type Preferences = { selected: number; tool: Tool; mode: 'organ_click' | 'click'; time: number;
-  position: Index3; layers: LayerSettings; windowRange: [number, number]; brushRadius: number };
+  position: Index3; layers: LayerSettings; windowRange: [number, number]; brushRadius: number;
+  contourRadius: number; smartAssist: boolean; autoFillLV: boolean };
 function readPreferences(id: string): Partial<Preferences> {
   try { return JSON.parse(localStorage.getItem(`kprism-view-${id}`) || '{}') || {}; } catch { return {}; }
 }
@@ -54,6 +56,10 @@ export default function App() {
   const [mode, setMode] = useState<'organ_click' | 'click'>('organ_click');
   const [brushRadius, setBrushRadius] = useState(0);
   const [lassoErase, setLassoErase] = useState(false);
+  const [contourRadius, setContourRadius] = useState(12);
+  const [smartAssist, setSmartAssist] = useState(true);
+  const [autoFillLV, setAutoFillLV] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
   const [peekOriginal, setPeekOriginal] = useState(false);
   const drawing = useRef(false);
   const stepTarget = useRef<number | null>(null);
@@ -173,6 +179,8 @@ export default function App() {
         setSelected(selected);
         setTool(tools.some((tool) => tool.id === preferences.tool) ? preferences.tool! : 'positive');
         setBrushRadius(Number.isInteger(preferences.brushRadius) && preferences.brushRadius! >= 0 && preferences.brushRadius! <= 30 ? preferences.brushRadius! : 0);
+        setContourRadius(Number.isInteger(preferences.contourRadius) && preferences.contourRadius! >= 3 && preferences.contourRadius! <= 40 ? preferences.contourRadius! : 12);
+        setSmartAssist(preferences.smartAssist !== false); setAutoFillLV(preferences.autoFillLV === true);
         setMode(preferences.mode === 'click' || preferences.mode === 'organ_click' ? preferences.mode :
           currentMetadata.structures[selected - 1].mode === 'click' ? 'click' : 'organ_click');
         const candidate = preferences.layers ? { ...initialLayers, ...preferences.layers } : null;
@@ -196,9 +204,9 @@ export default function App() {
   useEffect(() => {
     if (!project || !viewerReady || loading || playing) return;
     try {
-      localStorage.setItem(`kprism-view-${project.id}`, JSON.stringify({ selected, tool, mode, time, position, layers, windowRange, brushRadius }));
+      localStorage.setItem(`kprism-view-${project.id}`, JSON.stringify({ selected, tool, mode, time, position, layers, windowRange, brushRadius, contourRadius, smartAssist, autoFillLV }));
     } catch { /* Browsers with disabled storage can still edit server projects. */ }
-  }, [project?.id, viewerReady, loading, playing, buffering, selected, tool, mode, time, position, layers, windowRange, brushRadius]);
+  }, [project?.id, viewerReady, loading, playing, buffering, selected, tool, mode, time, position, layers, windowRange, brushRadius, contourRadius, smartAssist, autoFillLV]);
 
   useEffect(() => {
     let active = true;
@@ -490,7 +498,7 @@ export default function App() {
   async function edit(action: string, details: Record<string, unknown> = {}) {
     const captured = projectRef.current;
     if (!captured || current.current.busy) return;
-    if (['brush', 'lasso', 'clear-points', 'clear-slice', 'clear-all-masks-slice', 'resolve-overlaps'].includes(action) &&
+    if (['brush', 'lasso', 'contour', 'fill-lv', 'clear-points', 'clear-slice', 'clear-all-masks-slice', 'resolve-overlaps'].includes(action) &&
       isSliceLocked(captured, navigation.current.time, navigation.current.position[2])) {
       error(new Error('This slice is locked. Unlock it in Edit History before editing.')); return;
     }
@@ -498,11 +506,28 @@ export default function App() {
     try {
       if (action === 'save') await notesSave.current?.();
       const scope = { time: navigation.current.time, slice: navigation.current.position[2] };
-      const metadata = await api.edit(captured, action, details, scope.time, scope.slice);
-      if (!applyMetadataOnly(metadata)) await refresh(captured.id, false, ['brush', 'lasso', 'clear-slice', 'clear-all-masks-slice', 'clear-all-masks-layer'].includes(action) ?
+      const metadata = await api.edit(captured, action, { ...details, ...(['brush', 'lasso', 'contour'].includes(action) ? { auto_fill_lv: autoFillLV } : {}) }, scope.time, scope.slice);
+      if (!applyMetadataOnly(metadata)) await refresh(captured.id, false, ['brush', 'lasso', 'contour', 'fill-lv', 'clear-slice', 'clear-all-masks-slice', 'clear-all-masks-layer'].includes(action) ?
         { metadata, previousRevision: captured.revision, ...scope } : undefined);
       if (action === 'save') { setStudies(await api.studies()); setNotice({ type: 'success', text: 'Study saved. Masks and click history can be restored.' }); }
     } catch (value) { error(value); await reconcileAfterError(captured); } finally { setEditing(false); }
+  }
+
+  async function fillLVNow() {
+    const captured = projectRef.current, frame = navigation.current.time, slice = navigation.current.position[2];
+    if (!captured || current.current.busy) return;
+    try {
+      const preview = await api.lvPreview(captured.id, frame, slice);
+      if (projectRef.current?.id !== captured.id || projectRef.current.revision !== preview.revision ||
+          navigation.current.time !== frame || navigation.current.position[2] !== slice) return;
+      if (preview.status !== 'ready') {
+        const reasons: Record<string, string> = { open: 'MYO does not enclose a closed cavity.', multiple_cavities: 'MYO contains more than one cavity.',
+          small_cavity: 'The enclosed area is too small.', conflict: 'The enclosed region intersects RV.', locked: 'This slice or LV is locked.' };
+        throw new Error(`${reasons[preview.status] || 'LV cannot be filled here.'} Please define LV manually.`);
+      }
+      if (preview.existing_voxels && !window.confirm(`Replace LV on frame ${frame+1}, layer ${slice+1} with the closed MYO cavity?\n\nAdd ${preview.added_voxels} pixels; remove ${preview.removed_voxels} pixels.\nUndo restores the previous LV. No other frames or layers change.`)) return;
+      await edit('fill-lv', { revision: preview.revision, time: frame, slice, replace_existing: !!preview.existing_voxels });
+    } catch (value) { error(value); }
   }
 
   async function setSliceLocks(times: number[], slices: number[], locked: boolean) {
@@ -578,7 +603,7 @@ export default function App() {
         inferenceMode === 'all_frames' ? await api.inferAllFrames(captured, gpuIds) :
         inferenceMode === 'all_layers' ? await api.inferAllLayers(captured, frame) :
         inferenceMode === 'all' ? await api.inferAll(captured, frame, slice) :
-        await api.infer(captured, frame, slice, organ, inferenceMode, point);
+        await api.infer(captured, frame, slice, organ, inferenceMode, point, autoFillLV);
       taskId = submitted.id;
       if (scope && generation !== clickGeneration.current) { void api.cancel(taskId).catch(() => {}); return false; }
       jobRef.current = taskId; setJob(submitted); setPollingWarning(''); setEditing(false);
@@ -899,6 +924,10 @@ export default function App() {
               position={position} setPosition={setLocation} tool={tool} structure={selected} layers={layers} onLayers={setLayers} windowRange={windowRange}
               busy={busy} acceptsPoints={acceptsPoints} pendingPoints={pendingPoints.length ? pendingPoints : pendingPoint ? [pendingPoint] : []} brushRadius={brushRadius}
               lassoErase={lassoErase} peekOriginal={peekOriginal}
+              contourRadius={contourRadius} smartAssist={smartAssist}
+              onContourStep={step => setContourRadius(value => Math.max(3, Math.min(40, value + step)))}
+              onContour={(preview, revision) => void edit('contour', { revision, time, slice: position[2], organ: selected,
+                spans: preview.spans, bounds: preview.bounds, smart: smartAssist })}
               onBrushStep={step => setBrushRadius(radius => Math.max(0, Math.min(30, radius + step)))}
               onGesture={active => { drawing.current = active; }}
               onLasso={(points, erase) => void edit('lasso', { time, slice: position[2], organ: selected, points, erase })}
@@ -925,6 +954,8 @@ export default function App() {
             <span className="slice-position"><strong>{position[2] + 1}</strong> / {project.dimensions[2]}</span>
           </div>
           {project.shape[0] > 1 && <div className={`cine-player ${playing ? 'playing' : ''}`} data-testid="cine-player">
+            <button className={previewOpen ? 'active' : ''} aria-pressed={previewOpen} disabled={!viewerReady}
+              onClick={() => setPreviewOpen(!previewOpen)} title="Play this layer independently while editing">Cine preview</button>
             <span className="navigator-label">CINE</span>
             <button className="cine-play" aria-label={playing ? 'Pause cine' : 'Play cine'} title="Play / pause · Space"
               disabled={!viewerReady || !!loading || editing || !!job || (!playing && !!buffering)} onClick={togglePlayback}>
@@ -960,6 +991,8 @@ export default function App() {
         </main>
         <Inspector project={project} selected={selected} tool={tool} mode={mode} brushRadius={brushRadius} windowRange={windowRange} busy={busy}
           lassoErase={lassoErase} onLassoErase={setLassoErase}
+          contourRadius={contourRadius} onContourRadius={setContourRadius} smartAssist={smartAssist} onSmartAssist={setSmartAssist}
+          autoFillLV={autoFillLV} onAutoFillLV={setAutoFillLV} onFillLV={() => void fillLVNow()}
           onDemoPredictions={() => void edit('demo-predictions')}
           pairedAnnotation={demos.find(example => example.name === project.name && example.has_annotation)}
           onPairedAnnotation={() => void edit('paired-annotation')}
@@ -976,6 +1009,10 @@ export default function App() {
           <button className="primary-button" onClick={() => setLibraryOpen(true)}><FolderOpen size={17} /> Open a study</button>}
       </main>}
     </div>
+    {previewOpen && project && data && viewerReady && project.shape[0] > 1 && <CinePreview key={project.id}
+      project={project} slice={position[2]} mainTime={time} image={data.image} masks={data.masks} viewer={viewer.current}
+      windowRange={windowRange} layers={layers} peek={peekOriginal} canNavigate={!busy && !drawing.current}
+      onNavigate={frame => void changeTime(frame)} onClose={() => setPreviewOpen(false)} />}
     <footer className="app-statusbar">
       <span><i className={`status-dot ${viewerReady ? 'ready' : ''}`} />{viewerReady ? 'Viewer ready' : loading ? 'Loading study' : 'Preparing viewer'}</span>
       {project && <><span className="status-divider" /><span>{project.spacing.map((value) => value.toFixed(2)).join(' × ')} mm</span>

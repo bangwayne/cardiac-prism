@@ -69,8 +69,10 @@ export const api = {
       slice: header === null ? null : Number(header) };
   },
   reference: async (id: string, time: number) => new Uint8Array(await binary(`/projects/${id}/reference?time=${time}`)),
-  infer: (project: Project, time: number, slice: number, organ: number, mode: string, point?: Point) =>
-    post<Job>(`/projects/${project.id}/inference`, { revision: project.revision, time, slice, organ, mode, point }),
+  infer: (project: Project, time: number, slice: number, organ: number, mode: string, point?: Point, autoFillLV = false) =>
+    post<Job>(`/projects/${project.id}/inference`, { revision: project.revision, time, slice, organ, mode, point, auto_fill_lv: autoFillLV }),
+  lvPreview: (id: string, time: number, slice: number) =>
+    get<{ revision: number; status: string; added_voxels: number; removed_voxels: number; existing_voxels: number }>(`/projects/${id}/lv-fill-preview?time=${time}&slice=${slice}`),
   inferAll: (project: Project, time: number, slice: number) =>
     post<Job>(`/projects/${project.id}/segment-all`, { revision: project.revision, time, slice }),
   inferAllLayers: (project: Project, time: number) =>

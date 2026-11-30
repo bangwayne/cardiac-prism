@@ -100,6 +100,12 @@ Playback synchronizes the image and existing mask for each frame. It does not co
 
 Pause before editing. Manually moving the time slider pauses playback. The requested FPS may exceed what your browser, network, or study size can sustain; the viewer reports actual playback performance.
 
+### Watch cine while editing
+
+Click **Cine preview** beside the main cine controls to open a movable, resizable preview. It plays the current acquisition layer through time with its own Play/Pause, time slider and speed. The main workspace stays on the frame you are editing. The preview follows changes to the main layer, viewing direction and window/level; it does not create 3D surfaces or segmentation results.
+
+**Show masks** optionally displays existing annotations in the preview. **Open this frame** pauses the preview and explicitly navigates the main workspace to that frame. Close the preview with **×**. It loads only the current layer and keeps a bounded cache, rather than loading another full 4D viewer.
+
 ### Render a 3D mask
 
 Pause at the desired frame and click **Render 3D** in the locator view. This creates surfaces from that frame's existing RV / MYO / LV masks. **Smooth 3D surfaces** changes the surface appearance without changing any annotation pixels.
@@ -121,6 +127,7 @@ First select **RV**, **MYO**, or **LV** in the structure list. The selected stru
 | **Brush** | Paints the selected organ in the current acquisition slice. |
 | **Erase** | Removes selected-organ pixels in the current acquisition slice. |
 | **Lasso** | Drag an outline and release to fill its interior with the selected organ, or choose **Erase** in the Lasso options to remove that organ inside the outline. |
+| **Contour edit** | Drag a highlighted section of an existing boundary to push or pull it locally. |
 
 **Clicks operate only on the current `(time frame, acquisition layer, organ)`**. They do not spread to neighboring layers or other time frames. A click submits a new prediction; wait for it to finish before evaluating the result. Predicted changes are not guaranteed to improve every case.
 
@@ -133,6 +140,22 @@ With Brush or Erase selected, hold **Ctrl** and scroll over a 2D view to adjust 
 **Lasso** is alongside Brush and Erase in the toolbar (shortcut **L**). A preview shows the enclosed pixels; the outline closes automatically when you release. Fill replaces other unlocked structures in the region, while Erase removes only the selected organ. Locked pixels remain protected. The entire operation affects only the current frame and acquisition layer and can be undone in one step. Press **Esc** to discard an unfinished outline. Display flips and rotations do not change its native voxel coordinates. For a ring-shaped annotation, fill the outer contour and erase the inner region, or preserve an already locked inner structure.
 
 Whole-study jobs show preparation and per-GPU progress. The first job on a GPU takes extra time to load its model. Batch predictions are applied together when the job succeeds, so no partial result may be visible during computation. **Cancel** preserves the annotation from before the job. One **Undo** reverts the committed batch.
+
+### Adjust an existing boundary
+
+Select an organ, choose **Contour edit** (shortcut **C**), and point near the boundary you want to adjust. A yellow highlight identifies the local section. Drag inward or outward, then release to apply. Each gesture affects only the current frame and acquisition layer. **Esc** cancels an unfinished move; **Undo** restores the entire edit, including any overwritten labels.
+
+**Smart assist** gently attracts the dragged section toward a nearby image edge or another organ's mask boundary. It is enabled by default and can be switched off. It is a local aid, not a new model prediction or a guarantee of anatomical accuracy. **− / +** or **Ctrl + wheel** changes the affected boundary length. Moves are bounded; use several small drags for a larger correction. A move that joins, splits, closes, or reaches another contour is rejected; use Brush or Lasso when deliberately changing topology. MYO inner and outer contours are selected separately.
+
+### Optional LV filling from MYO
+
+Enable **Auto-fill LV from closed MYO** to update LV after a MYO brush, eraser, lasso, boundary edit, or single-slice AI refinement. It starts only when LV is empty and has not been manually cleared, or when LV is already linked to MYO. The MYO must enclose one unambiguous cavity. Open boundaries, multiple cavities, tiny holes, an RV conflict, and locked positions are skipped. Gaps are never closed automatically.
+
+Existing imported or manually edited LV masks are preserved. **Fill LV now** checks the cavity and asks before replacing an existing LV. This creates a link: subsequent MYO edits with auto-fill enabled update LV as part of the same undo step. Editing or clearing LV directly, or overwriting it with RV, stops automatic updates on that slice. Turn off auto-fill to pause following; use **Fill LV now** to explicitly rebuild and relink. Clearing all masks resets this workflow along with the annotation.
+
+### Overlapping labels
+
+Manual additions and single-organ AI results give the edited organ priority at their newly assigned pixels, removing overlapping labels from other unlocked organs. An eraser removes only its selected organ; it does not reveal an older overwritten label. **Undo** restores the operation and all of its side effects together. Locked organs and locked frame/layer positions remain protected. Simultaneous **Segment all** operations continue to resolve overlaps by highest probability. Existing overlaps elsewhere are not silently altered.
 
 ### Clear or resolve annotations
 

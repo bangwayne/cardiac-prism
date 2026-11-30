@@ -1,8 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Expand, Minimize2, RotateCcw, RotateCw, FlipHorizontal2, FlipVertical2, Scan, Box, LoaderCircle, X } from 'lucide-react';
 import { MedicalViewer } from './viewer';
 import { nearestPixel, pixelStroke } from './pixelBrush';
 import { lassoSpans } from './lasso';
+import { boundaries, selectBoundary, type XY, type ContourPreview, type ContourSelection } from './contourEdit';
 import { isSliceLocked } from './lockScope';
 import { scanAxesMatchPatientAxes } from './scanViewGeometry';
 import type { OrientationAction, SliceViewName } from './viewOrientation';
@@ -14,6 +15,8 @@ type Props = {
   tool: Tool; structure: number; layers: LayerSettings; windowRange: [number, number];
   busy: boolean; acceptsPoints: boolean; pendingPoints: Point[]; brushRadius: number;
   lassoErase: boolean; peekOriginal: boolean;
+  contourRadius: number; smartAssist: boolean; onContourStep: (step: number) => void;
+  onContour: (preview: ContourPreview, revision: number) => void;
   onBrushStep: (step: number) => void; onGesture: (active: boolean) => void;
   onLasso: (points: [number, number][], erase: boolean) => void;
   onPoint: (point: Point) => void; onStroke: (points: [number, number][], erase: boolean) => void;
@@ -47,6 +50,16 @@ export default function ViewportGrid(props: Props) {
   const [hover, setHover] = useState<{ point: [number, number]; scope: string } | null>(null);
   const gesture = useRef<{ pointerId: number; start: [number, number]; points: [number, number][]; tool: Tool; positive: boolean; index: number; scope: string } | null>(null);
   const animation = useRef<number | null>(null);
+  const [contourHover, setContourHover] = useState<ContourSelection | null>(null);
+  const [contourPreview, setContourPreview] = useState<ContourPreview | null>(null);
+  const contourSession = useRef<{ worker: Worker; origin: XY; revision: number; scope: string;
+    selection: ContourSelection; waiting: boolean; next: XY | null; finishing: boolean; id: number } | null>(null);
+  const contourLoops = useMemo(() => {
+    if (props.tool !== 'contour') return [];
+    const [w, h, d] = props.project.dimensions, plane = w * h;
+    const start = (props.structure - 1) * plane * d + props.position[2] * plane;
+    return boundaries(props.masks.subarray(start, start + plane), w, h);
+  }, [props.tool, props.project.id, props.masks, props.time, props.position[2], props.structure]);
   const surface = ready ? viewer.current?.surfaceStatus() : undefined;
   const surfaceVisible = surface?.state === 'ready' || surface?.state === 'empty';
 
@@ -115,6 +128,8 @@ export default function ViewportGrid(props: Props) {
   }, [orientationMenu]);
 
   function cancelGesture() {
+    contourSession.current?.worker.terminate(); contourSession.current = null;
+    setContourPreview(null); setContourHover(null);
     const active = gesture.current; gesture.current = null; setStroke([]); setHover(null);
     latest.current.onGesture(false);
     if (active && elements.current.native?.hasPointerCapture(active.pointerId)) {
@@ -128,7 +143,55 @@ export default function ViewportGrid(props: Props) {
     window.addEventListener('blur', cancel); document.addEventListener('keydown', escape);
     return () => { window.removeEventListener('blur', cancel); document.removeEventListener('keydown', escape); };
   }, []);
-  useEffect(() => { cancelGesture(); }, [props.time, props.position[2], props.tool, props.structure, props.lassoErase]);
+  useEffect(() => { cancelGesture(); }, [props.time, props.position[2], props.tool, props.structure, props.lassoErase, props.project.revision]);
+  useEffect(() => () => contourSession.current?.worker.terminate(), []);
+
+  function moveContour(delta: XY) {
+    const session = contourSession.current; if (!session) return;
+    if (session.waiting) { session.next = delta; return; }
+    session.waiting = true;
+    session.worker.postMessage({ id: ++session.id, delta, smart: latest.current.smartAssist });
+  }
+
+  function beginContour(index: Index3) {
+    const selection = selectBoundary(contourLoops, [index[0], index[1]]);
+    if (!selection || selection.distance > 5) {
+      cancelGesture(); props.onError('Point close to the highlighted boundary, then drag to adjust it.'); return;
+    }
+    const [w, h, d] = props.project.dimensions, size = w * h, start = props.position[2] * size;
+    const mask = props.masks.slice((props.structure - 1) * size * d + start, (props.structure - 1) * size * d + start + size);
+    const other = new Uint8Array(size), protectedPixels = new Uint8Array(size);
+    for (const structure of props.project.structures) if (structure.id !== props.structure) {
+      const offset = (structure.id - 1) * size * d + start;
+      for (let i = 0; i < size; i++) if (props.masks[offset + i]) {
+        other[i] = structure.id; if (structure.locked) protectedPixels[i] = 1;
+      }
+    }
+    const worker = new Worker(new URL('./contourEdit.worker.ts', import.meta.url), { type: 'module' });
+    const session = { worker, origin: [index[0], index[1]] as XY, revision: props.project.revision,
+      scope: `${props.project.id}:${props.time}:${props.structure}:${props.position[2]}`, selection,
+      waiting: true, next: null as XY | null, finishing: false, id: 1 };
+    contourSession.current = session; setContourHover(selection);
+    worker.onmessage = event => {
+      if (contourSession.current !== session) return;
+      session.waiting = false;
+      if (event.data.error) { cancelGesture(); latest.current.onError(event.data.error); return; }
+      const preview = event.data.preview as ContourPreview;
+      setContourPreview(preview);
+      if (session.next) { const delta = session.next; session.next = null; moveContour(delta); return; }
+      if (session.finishing) {
+        const current = latest.current;
+        const validScope = session.scope === `${current.project.id}:${current.time}:${current.structure}:${current.position[2]}` && session.revision === current.project.revision;
+        cancelGesture();
+        if (!validScope) { current.onError('The slice changed. Please repeat the boundary edit.'); return; }
+        if (!preview.valid) { current.onError(preview.reason); return; }
+        if (preview.spans.length) current.onContour(preview, session.revision);
+      }
+    };
+    worker.onerror = () => { cancelGesture(); latest.current.onError('Boundary preview could not be prepared. Please try again.'); };
+    worker.postMessage({ id: 1, plane: { width: w, height: h, mask, other, protected: protectedPixels,
+      image: props.image.slice(start, start + size) }, selection, radius: props.contourRadius, delta: [0, 0], smart: props.smartAssist });
+  }
 
   function changeOrientation(name: SliceViewName, action: OrientationAction) {
     cancelGesture();
@@ -147,6 +210,7 @@ export default function ViewportGrid(props: Props) {
         if (gesture.current || event.deltaY === 0) return;
         if (event.ctrlKey) {
           if (['brush', 'erase'].includes(current.tool)) current.onBrushStep(event.deltaY < 0 ? 1 : -1);
+          if (current.tool === 'contour') current.onContourStep(event.deltaY < 0 ? 1 : -1);
           return;
         }
         const next = viewer.current.scroll(definition.name, current.position, event.deltaY > 0 ? 1 : -1);
@@ -167,6 +231,7 @@ export default function ViewportGrid(props: Props) {
   }
 
   function pointerDown(name: ViewName, event: React.PointerEvent) {
+    if (contourSession.current?.finishing) return;
     if (event.button !== 0 || name === 'volume' || !ready || ['pan', 'zoom', 'window'].includes(props.tool)) return;
     const index = pointAt(name, event); if (!index) return;
     if (name !== 'native' || props.tool === 'crosshair') {
@@ -187,10 +252,21 @@ export default function ViewportGrid(props: Props) {
     gesture.current = { pointerId: event.pointerId, start: [event.clientX, event.clientY], points: [first], tool: props.tool,
       positive: props.tool === 'positive' && !event.shiftKey, index: Math.round(index[2]),
       scope: `${props.project.id}:${props.time}:${props.structure}:${props.position[2]}` };
+    if (props.tool === 'contour') beginContour(index);
     if (['brush', 'erase', 'lasso'].includes(props.tool)) setStroke([first]);
   }
 
   function pointerMove(name: ViewName, event: React.PointerEvent) {
+    if (name === 'native' && props.tool === 'contour') {
+      const index = pointAt(name, event);
+      if (index && contourSession.current && event.buttons & 1) {
+        moveContour([index[0] - contourSession.current.origin[0], index[1] - contourSession.current.origin[1]]);
+      } else if (!contourSession.current) {
+        const selected = index ? selectBoundary(contourLoops, [index[0], index[1]]) : null;
+        setContourHover(selected && selected.distance <= 5 ? selected : null);
+      }
+      return;
+    }
     if (name === 'native' && ['brush', 'erase'].includes(props.tool)) {
       const index = pointAt(name, event);
       setHover(index ? { point: [index[0], index[1]], scope: `${props.project.id}:${props.time}:${props.position[2]}` } : null);
@@ -210,6 +286,13 @@ export default function ViewportGrid(props: Props) {
   function pointerUp(name: ViewName, event: React.PointerEvent) {
     const active = gesture.current;
     if (name !== 'native' || !active || active.pointerId !== event.pointerId || event.button !== 0) return;
+    if (active.tool === 'contour' && contourSession.current) {
+      const session = contourSession.current, end = pointAt(name, event);
+      gesture.current = null;
+      session.finishing = true;
+      moveContour(end ? [end[0] - session.origin[0], end[1] - session.origin[1]] : [0, 0]);
+      return;
+    }
     gesture.current = null; setStroke([]); props.onGesture(false);
     if (active.scope !== `${props.project.id}:${props.time}:${props.structure}:${props.position[2]}`) {
       props.onError('The view changed during the gesture. Click again on the displayed frame.'); return;
@@ -287,7 +370,7 @@ export default function ViewportGrid(props: Props) {
     }).join(' ') : null;
     const directions = viewer.current.patientDirections(name);
     return <svg className="viewport-overlay" width={width} height={height} aria-hidden="true">
-      {!painting && props.tool !== 'lasso' && <g data-testid="view-locator" opacity={props.layers.crosshairOpacity} stroke={props.layers.crosshairColor}>
+      {!painting && !['lasso', 'contour'].includes(props.tool) && <g data-testid="view-locator" opacity={props.layers.crosshairOpacity} stroke={props.layers.crosshairColor}>
       <line x1={0} y1={center[1]} x2={width} y2={center[1]} stroke="#071019" strokeWidth={3.5} />
       <line x1={center[0]} y1={0} x2={center[0]} y2={height} stroke="#071019" strokeWidth={3.5} />
       <line x1={0} y1={center[1]} x2={width} y2={center[1]} className="crosshair-line" />
@@ -319,6 +402,18 @@ export default function ViewportGrid(props: Props) {
         }).join(' ')} />
         <polygon points={drawStroke.map(point => point.join(',')).join(' ')} fill="none"
           stroke={props.lassoErase ? '#fff' : structure.color} strokeWidth="1.5" />
+      </g>}
+      {name === 'native' && props.tool === 'contour' && contourHover && <g data-testid="contour-preview">
+        <polyline fill="none" stroke="#ffffff" strokeOpacity=".55" strokeDasharray="4 4" strokeWidth="1.5"
+          points={contourHover.points.map(([x, y]) => viewer.current!.indexToCanvas(name, [x, y, props.position[2]]).join(',')).join(' ')} />
+        <polyline fill="none" stroke={contourPreview && !contourPreview.valid ? '#ff9d8f' : '#ffe28a'} strokeWidth="2.5"
+          points={Array.from({ length: Math.min(contourHover.points.length, Math.ceil(props.contourRadius) * 2 + 1) }, (_, k) => {
+            const index = (contourHover.anchor - Math.ceil(props.contourRadius) + k + contourHover.points.length) % contourHover.points.length;
+            const [x, y] = (contourPreview?.points ?? contourHover.points)[index];
+            return viewer.current!.indexToCanvas(name, [x, y, props.position[2]]).join(',');
+          }).join(' ')} />
+        {contourPreview && <text x="14" y={height - 34} fill={contourPreview.valid ? '#ffe28a' : '#ff9d8f'} fontSize="14">
+          {contourPreview.reason || (contourPreview.assisted ? 'Smart assist · release to apply' : 'Release to apply · Esc to cancel')}</text>}
       </g>}
       <g data-testid={`patient-orientation-${name}`} className="patient-orientation-markers" fill="#e8f4fb"
         fontSize={14} fontWeight={700} paintOrder="stroke" stroke="#071019" strokeWidth={4} strokeLinejoin="round">
@@ -387,7 +482,7 @@ export default function ViewportGrid(props: Props) {
         onContextMenu={(event) => event.preventDefault()}
         onPointerDown={(event) => pointerDown(definition.name, event)}
         onPointerMove={(event) => pointerMove(definition.name, event)}
-        onPointerLeave={() => setHover(null)}
+        onPointerLeave={() => { setHover(null); if (!contourSession.current) setContourHover(null); }}
         onPointerUp={(event) => pointerUp(definition.name, event)}
         onPointerCancel={(event) => { if (gesture.current?.pointerId === event.pointerId) cancelGesture(); }}
         onLostPointerCapture={(event) => { if (gesture.current?.pointerId === event.pointerId) cancelGesture(); }}>
@@ -397,7 +492,7 @@ export default function ViewportGrid(props: Props) {
         {!ready && <div className="viewport-loading"><Scan size={24} /><span>Preparing image views</span></div>}
       </div>
       <div className="viewport-footer">
-        {definition.name === 'native' ? <><span>Slice {props.position[2] + 1} / {props.project.dimensions[2]}</span><span>{props.tool === 'negative' ? '− Exclude' : props.tool === 'brush' ? 'Paint' : props.tool === 'erase' ? 'Erase' : '+ Include'} · {props.project.structures[props.structure - 1].short}</span></> :
+        {definition.name === 'native' ? <><span>Slice {props.position[2] + 1} / {props.project.dimensions[2]}</span><span>{props.tool === 'negative' ? '− Exclude' : props.tool === 'brush' ? 'Paint' : props.tool === 'erase' ? 'Erase' : props.tool === 'lasso' ? 'Lasso' : props.tool === 'contour' ? 'Boundary edit' : '+ Include'} · {props.project.structures[props.structure - 1].short}</span></> :
           definition.name === 'volume' ? <><span data-testid="3d-slice-label"><Box size={11} /> ACQ slice {props.position[2] + 1} / {props.project.dimensions[2]}
               {props.project.shape[0] > 1 && <> · Frame {props.time + 1} / {props.project.shape[0]}</>}</span>
               <span className="locator-axis-key"><b style={{ color: '#ff7979' }}>X{patientAxesAligned ? ' · SAG' : ''}</b> <b style={{ color: '#55e3b1' }}>Y{patientAxesAligned ? ' · COR' : ''}</b> <b style={{ color: '#79b4ff' }}>Z · ACQ</b></span></> :

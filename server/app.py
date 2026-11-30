@@ -30,6 +30,7 @@ from .annotation_progress import summary as annotation_summary
 from .activity_history import activity
 from .dicom_import import import_folder, ConverterUnavailable
 from .lasso import lasso_mask
+from .refinement import manual_state, exclusive_write, fill_lv, lv_candidate, contour_patch, topology, local_commit_scope
 
 ROOT = Path(__file__).resolve().parents[1]
 log = logging.getLogger(__name__)
@@ -60,12 +61,14 @@ class InferenceRequest(RevisionRequest):
     organ: int = Field(ge=1, le=3)
     mode: Literal['organ', 'click', 'organ_click']
     point: Point | None = None
+    auto_fill_lv: bool = False
 
 
 class SliceRequest(RevisionRequest):
     time: int = Field(ge=0)
     slice: int = Field(ge=0)
     organ: int = Field(ge=1, le=3)
+    auto_fill_lv: bool = False
 
 
 class SegmentAllRequest(RevisionRequest):
@@ -103,6 +106,18 @@ class LassoRequest(SliceRequest):
     model_config = ConfigDict(allow_inf_nan=False)
     points: list[tuple[float, float]] = Field(min_length=3, max_length=2000)
     erase: bool = False
+
+
+class ContourRequest(SliceRequest):
+    spans: list[tuple[int, int, int, int]] = Field(min_length=1, max_length=50000)
+    bounds: tuple[int, int, int, int]
+    smart: bool = True
+
+
+class FillLVRequest(RevisionRequest):
+    time: int = Field(ge=0)
+    slice: int = Field(ge=0)
+    replace_existing: bool = False
 
 
 class LockRequest(RevisionRequest):
@@ -367,10 +382,11 @@ def create_app(workspace=None, model=None):
         return JSONResponse({'id': project_id, 'deleted': True}, background=BackgroundTask(cleanup_deleted, target))
 
     @application.get('/api/projects/{project_id}/volume')
-    def volume(project_id: str, time: int = 0):
+    def volume(project_id: str, time: int = 0, slice: int | None = None):
         project = store.get(project_id)
-        project.check_slice(time, 0)
-        return Response(project.voxels[time].astype('<f4', copy=False).tobytes(),
+        project.check_slice(time, 0 if slice is None else slice)
+        values = project.voxels[time] if slice is None else project.voxels[time, slice]
+        return Response(values.astype('<f4', copy=False).tobytes(),
                         media_type='application/octet-stream', headers={'X-Array-Dtype': 'float32'})
 
     @application.get('/api/projects/{project_id}/masks')
@@ -454,6 +470,8 @@ def create_app(workspace=None, model=None):
                         painted &= ~project.masks[label][request.time, request.slice].astype(bool)
                 affected += [label for label in ORGANS if label != request.organ and not project.locks[label]
                              and np.any(project.masks[label][request.time, request.slice][painted])]
+            if request.organ == 2 and request.auto_fill_lv and not project.locks[3] and 3 not in affected:
+                affected.append(3)
             snapshot = project.snapshot((request.time, request.slice, tuple(affected)),
                                         'Erase stroke' if request.erase else 'Brush stroke')
             if request.erase:
@@ -463,12 +481,13 @@ def create_app(workspace=None, model=None):
                 for label in affected[1:]:
                     project.masks[label][request.time, request.slice][painted] = 0
             for label in affected:
-                context_key = (request.time, request.slice, label)
-                project.contexts[context_key] = manual_context(project.masks[label][request.time, request.slice],
-                                                              project.context(context_key)['mode'])
+                if label != 3 or label == request.organ or np.any(snapshot.masks[label] != project.masks[label][request.time, request.slice]):
+                    manual_state(project, request.time, request.slice, label, preserve_link=request.organ == 2)
+            auto_status = fill_lv(project, request.time, request.slice) if request.organ == 2 and request.auto_fill_lv else None
+            affected = local_commit_scope(project, snapshot, request.organ)
             project.commit(snapshot, 'erase' if request.erase else 'brush',
                            time_frame=request.time, slice=request.slice, organ=request.organ,
-                           radius=request.radius, affected_organs=affected, overlap_policy='painted_structure_wins')
+                           radius=request.radius, affected_organs=affected, overlap_policy='painted_structure_wins', auto_lv_status=auto_status)
             return project.view(request.time, request.slice)
 
     @application.post('/api/projects/{project_id}/lasso')
@@ -489,20 +508,85 @@ def create_app(workspace=None, model=None):
                     raise ValueError('The lasso covers only locked structures. Unlock the relevant structure to replace it.')
                 affected += [label for label in ORGANS if label != request.organ and not project.locks[label]
                              and np.any(project.masks[label][request.time, request.slice][region])]
+            if request.organ == 2 and request.auto_fill_lv and not project.locks[3] and 3 not in affected:
+                affected.append(3)
             snapshot = project.snapshot((request.time, request.slice, tuple(affected)),
                                         'Lasso erase' if request.erase else 'Lasso fill')
             project.masks[request.organ][request.time, request.slice][region] = 0 if request.erase else 1
             for label in affected:
-                if label != request.organ:
+                if label != request.organ and not request.erase:
                     project.masks[label][request.time, request.slice][region] = 0
-                key = (request.time, request.slice, label)
-                project.contexts[key] = manual_context(project.masks[label][request.time, request.slice],
-                                                      project.context(key)['mode'])
+                if label != 3 or label == request.organ or np.any(snapshot.masks[label] != project.masks[label][request.time, request.slice]):
+                    manual_state(project, request.time, request.slice, label, preserve_link=request.organ == 2)
+            auto_status = fill_lv(project, request.time, request.slice) if request.organ == 2 and request.auto_fill_lv else None
+            affected = local_commit_scope(project, snapshot, request.organ)
             project.commit(snapshot, 'lasso_erase' if request.erase else 'lasso_fill',
                            time_frame=request.time, slice=request.slice, organ=request.organ,
                            affected_organs=affected, protected_voxels=protected,
-                           overlap_policy='painted_structure_wins')
+                           overlap_policy='painted_structure_wins', auto_lv_status=auto_status)
             return project.view(request.time, request.slice)
+
+    @application.post('/api/projects/{project_id}/contour')
+    def contour(project_id: str, request: ContourRequest):
+        project = store.get(project_id)
+        with project.lock:
+            t, z, label = request.time, request.slice, request.organ
+            editable(project, request.revision, label, t, z)
+            project.check_slice(t, z, label)
+            original = project.masks[label][t, z]
+            candidate = contour_patch(original, request.spans, request.bounds)
+            added = (candidate != 0) & (original == 0)
+            for other in ORGANS:
+                if other != label and project.locks[other]:
+                    candidate[added & project.masks[other][t, z].astype(bool)] = 0
+            if topology(candidate) != topology(original):
+                raise ValueError('A protected structure prevents this boundary move.')
+            if np.array_equal(candidate, original):
+                raise ValueError('No pixels changed. A protected structure may prevent this move.')
+            labels = tuple(i for i in ORGANS if not project.locks[i])
+            snapshot = project.snapshot((t, z, labels), 'Boundary edit')
+            affected, protected = exclusive_write(project, t, z, label, candidate, added)
+            manual_state(project, t, z, label)
+            auto_status = fill_lv(project, t, z) if label == 2 and request.auto_fill_lv else None
+            affected = local_commit_scope(project, snapshot, label)
+            project.commit(snapshot, 'contour_edit', time_frame=t, slice=z, organ=label,
+                           affected_organs=affected, smart_assist=request.smart, protected_voxels=protected,
+                           overlap_policy='edited_structure_wins', auto_lv_status=auto_status)
+            return project.view(t, z)
+
+    @application.get('/api/projects/{project_id}/lv-fill-preview')
+    def lv_fill_preview(project_id: str, time: int, slice: int):
+        project = store.get(project_id)
+        with project.lock:
+            project.check_slice(time, slice)
+            candidate, status = lv_candidate(project, time, slice)
+            if (time, slice) in project.locked_slices:
+                candidate, status = None, 'locked'
+            old = project.masks[3][time, slice]
+            return dict(revision=project.revision, status=status,
+                        added_voxels=0 if candidate is None else int(np.count_nonzero(candidate & ~old)),
+                        removed_voxels=0 if candidate is None else int(np.count_nonzero(old & ~candidate)),
+                        existing_voxels=int(old.sum()))
+
+    @application.post('/api/projects/{project_id}/fill-lv')
+    def fill_lv_now(project_id: str, request: FillLVRequest):
+        project = store.get(project_id)
+        with project.lock:
+            t, z = request.time, request.slice
+            editable(project, request.revision, 3, t, z)
+            project.check_slice(t, z, 3)
+            if project.locks[2]:
+                raise ValueError('Unlock MYO before linking this LV to its contour.')
+            candidate, status = lv_candidate(project, t, z)
+            if candidate is None:
+                raise ValueError('LV cannot be filled: ' + status.replace('_', ' ') + '. Review this slice manually.')
+            if project.masks[3][t, z].any() and not request.replace_existing:
+                raise ValueError('Preview and confirm replacement of the existing LV first.')
+            snapshot = project.snapshot((t, z, (2, 3)), 'Fill LV from MYO')
+            status = fill_lv(project, t, z, force=True)
+            project.commit(snapshot, 'fill_lv', time_frame=t, slice=z, organ=3,
+                           affected_organs=[2, 3], auto_lv_status=status)
+            return project.view(t, z)
 
     @application.post('/api/projects/{project_id}/demo-predictions')
     def load_demo_predictions(project_id: str, request: RevisionRequest):
@@ -591,6 +675,8 @@ def create_app(workspace=None, model=None):
             snapshot = project.snapshot(key, 'Clear structure on this slice')
             project.masks[request.organ][request.time, request.slice].fill(0)
             project.contexts[key] = {'points': [], 'prior': None, 'iteration': 0, 'mode': None}
+            if request.organ == 3:
+                project.contexts[key]['auto_lv'] = 'manual'
             project.commit(snapshot, 'clear_slice', time_frame=request.time, slice=request.slice, organ=request.organ)
             return project.view(request.time, request.slice)
 

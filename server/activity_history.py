@@ -196,16 +196,20 @@ def _entry(event, revision, coverage, complete, frames, depth):
         text = f'Ran AI segmentation for {selected} on {scope}; interaction mode was not recorded.'
     elif action in ('inference', 'segment_all', 'segment_all_layers', 'segment_all_time_frames'):
         text = f'Segmented {organ_text} on {scope}.'
+    elif action == 'contour_edit':
+        text = f'Adjusted the {selected} boundary on {scope}' + (' with smart assist.' if event.get('smart_assist') else '.')
+    elif action == 'fill_lv':
+        text = f'Filled LV from the closed MYO cavity on {scope}.'
     elif action in ('lasso_fill', 'lasso_erase'):
         text = f'{"Filled" if action == "lasso_fill" else "Erased"} {selected} with the lasso on {scope}.'
-        others = [label for label in organs if label != event.get('organ')]
+        others = [label for label in organs if label != event.get('organ') and not (label == 3 and event.get('auto_lv_status') == 'linked')]
         if others:
             text += f' Also updated {_organ_text(others)} where the lasso replaced existing labels.'
         if event.get('protected_voxels'):
             text += f' Preserved {event["protected_voxels"]} pixels belonging to locked structures.'
     elif action in ('brush', 'erase'):
         text = f'{"Painted" if action == "brush" else "Erased"} {selected} with the {"brush" if action == "brush" else "eraser"} on {scope}.'
-        others = [label for label in organs if label != event.get('organ')]
+        others = [label for label in organs if label != event.get('organ') and not (label == 3 and event.get('auto_lv_status') == 'linked')]
         if action == 'brush' and others:
             text += f' Also updated {_organ_text(others)} where the stroke replaced existing labels.'
     elif action == 'propagate_time':
@@ -240,6 +244,10 @@ def _entry(event, revision, coverage, complete, frames, depth):
         text = 'Saved the study.'
     else:
         text = f'Recorded operation "{action[:100]}"; detailed operation information is unavailable.'
+    if event.get('auto_lv_status') == 'linked' and action != 'fill_lv':
+        text += ' Updated the linked LV from the closed MYO cavity.'
+    elif event.get('auto_lv_status') in ('open', 'multiple_cavities', 'small_cavity', 'conflict', 'locked', 'manual'):
+        text += ' Automatic LV filling was skipped: ' + event['auto_lv_status'].replace('_', ' ') + '.'
     skipped_frames, skipped_slices, skipped_text = _skipped(event, frames, depth)
     result.update(skipped_locked_frames=skipped_frames, skipped_locked_slices=skipped_slices,
                   text=text + (' ' + skipped_text if skipped_text else ''))

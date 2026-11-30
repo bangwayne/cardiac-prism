@@ -420,7 +420,11 @@ class JobManager(PropagationMixin):
             if project.pending_job:
                 raise ValueError('This study already has an active inference task.')
             key = (t, z, label)
-            snapshot = project.snapshot(key, 'Automatic segmentation' if request['mode'] == 'organ' else 'AI click')
+            existing_contexts = set(project.contexts)
+            snapshot = project.snapshot((t, z, tuple(i for i in ORGANS if not project.locks[i])),
+                                        'Automatic segmentation' if request['mode'] == 'organ' else 'AI click')
+            for unused in set(project.contexts) - existing_contexts - {key}:
+                del project.contexts[unused]
             context = copy.deepcopy(project.context(key))
             mode = request['mode']
             if mode == 'organ':
@@ -454,7 +458,7 @@ class JobManager(PropagationMixin):
             job_id = uuid.uuid4().hex
             job = {'id': job_id, 'project_id': project.id, 'time': t, 'slice': z, 'organ': label,
                    'state': 'queued', 'created_at': now(), 'seconds': 0,
-                   'base_revision': project.revision, 'error': None}
+                   'base_revision': project.revision, 'error': None, 'auto_fill_lv': request.get('auto_fill_lv', False)}
             image = self._plane(project, t, z)
             project.pending_job = job_id
         with self.lock:
@@ -809,16 +813,22 @@ class JobManager(PropagationMixin):
                 removed = int((mask.astype(bool) & protected).sum())
                 mask[protected] = 0
                 changed = int(np.count_nonzero(project.masks[label][t, z] != mask))
-                project.masks[label][t, z] = mask
+                from .refinement import exclusive_write, fill_lv, local_commit_scope
+                affected, _ = exclusive_write(project, t, z, label, mask)
                 context['prior'] = self.model.mask_prior(mask) if removed else result['prior']
                 context['iteration'] = result['iteration']
                 if self.model.profile:
                     context['model_profile'] = self.model.profile['id']
                 project.contexts[key] = context
+                if label == 3:
+                    context['auto_lv'] = 'manual'
+                auto_status = fill_lv(project, t, z) if label == 2 and job.get('auto_fill_lv') else None
+                affected = local_commit_scope(project, snapshot, label)
                 point = context['points'][-1] if context['mode'] != 'organ' and context['points'] else None
                 project.commit(snapshot, 'inference', time_frame=t, slice=z, organ=label,
                                mode=context['mode'], points=context['points'],
                                point=point, click_polarity=('positive' if point['positive'] else 'negative') if point else None,
+                               affected_organs=affected, overlap_policy='edited_structure_wins', auto_lv_status=auto_status,
                                protected_voxels=removed, checkpoint=self.model.status()['checkpoint'],
                                checkpoint_sha256=self.model.status()['checkpoint_sha256'],
                                click_prompt_seed=self.model.status()['click_prompt_seed'])

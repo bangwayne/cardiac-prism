@@ -452,6 +452,8 @@ class Project:
             'has_reference': self.reference is not None, 'overlap_voxels': cached['overlaps'],
             'slice_overlap_voxels': int((sum(mask[t, z] for mask in self.masks.values()) > 1).sum()),
             'pending_job': self.pending_job, 'time': t, 'slice': z,
+            'lv_fill': {'state': self.contexts.get((t, z, 3), {}).get('auto_lv', 'existing' if self.masks[3][t, z].any() else 'empty'),
+                        'status': self.contexts.get((t, z, 2), {}).get('lv_fill_status')},
             'created_at': self.created_at, 'modified_at': self.modified_at,
             'events': self.events[-12:],
         }

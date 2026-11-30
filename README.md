@@ -31,7 +31,8 @@ This is research software. Review predictions before using them in an analysis; 
 
 - Linked acquisition, two reconstruction, and 3D locator views with a shared position and time cursor.
 - 3D NIfTI, 4D NIfTI cine, and a single classic MR DICOM series imported from a folder.
-- Organ-based segmentation, positive and negative clicks, one-pixel brush and eraser, lasso fill/erase, and undo / redo.
+- Organ-based segmentation, positive and negative clicks, one-pixel brush and eraser, lasso fill/erase, local contour adjustment, and undo / redo.
+- Independent cine preview while editing, optional LV filling from closed MYO, and locked-pixel protection when replacing overlapping labels. See the [refinement guide](docs/user-guide.md#adjust-an-existing-boundary).
 - All-structure segmentation for one slice, all layers in a frame, or all time frames; optional multiple-GPU execution.
 - Same-layer temporal propagation from 1–3 reference frames, with protection for manual edits.
 - Locks for selected frame × layer combinations, study notes, completion markers, and a readable activity history.

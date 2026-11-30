@@ -494,3 +494,19 @@ kbd { font-family: inherit; color: #94babd; font-size: 10px; background: #1a2e3a
   .viewport-caption { display: none; }
   .annotation-count { font-size: 11px; }
 }
+/* Independent, slice-only cine reference. */
+.cine-preview { position: fixed; right: 280px; bottom: 145px; z-index: 55; width: 360px; height: 390px; min-width: 280px; min-height: 300px; max-width: min(700px, 90vw); max-height: 80vh; resize: both; overflow: hidden; display: flex; flex-direction: column; background: #101c28; border: 1px solid #426477; border-radius: 10px; box-shadow: 0 12px 40px #0009; color: #e3edf5; }
+.cine-preview-title { display: flex; align-items: center; gap: 8px; padding: 10px 12px; cursor: move; touch-action: none; user-select: none; font-size: 14px; }
+.cine-preview-title span { margin-left: auto; color: #bdd2df; }
+.cine-preview button { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 30px; padding: 5px 8px; border: 1px solid #355064; border-radius: 5px; color: #e4f5ff; background: #172a39; cursor: pointer; }
+.cine-preview button:disabled { opacity: .45; cursor: default; }
+.cine-preview canvas { display: block; width: 100%; min-height: 80px; flex: 1 1 0; background: #050a10; }
+.cine-preview-controls { display: flex; align-items: center; gap: 7px; padding: 8px 10px 3px; font-size: 13px; }
+.cine-preview-controls input { width: 50px; min-width: 30px; flex: 1; }
+.cine-preview-controls select { width: 70px; padding: 5px; font-size: 12px; }
+.cine-preview-options { display: flex; justify-content: space-between; gap: 6px; align-items: center; padding: 4px 10px; font-size: 13px; }
+.cine-preview-options label { display: flex; align-items: center; gap: 5px; }
+.cine-preview-status { padding: 3px 12px 10px; color: #bdd2df; font-size: 12px; }
+.contour-options, .lv-fill-options { padding: 10px 0; border-top: 1px solid #294253; margin-top: 8px; }
+.lv-fill-options .checkbox-label { align-items: flex-start; line-height: 1.5; margin-bottom: 8px; }
+@media (max-width: 1000px) { .cine-preview { right: 18px; bottom: 90px; width: 300px; height: 340px; } }
