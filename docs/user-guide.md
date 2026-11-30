@@ -254,3 +254,5 @@ Shortcuts apply when focus is outside a text field or menu.
 | `Esc` | Cancel an unfinished stroke/lasso, pause playback, or close the current dialog |
 
 If a control is disabled, check playback, an active task, completion status, and the relevant slice or organ lock. Connection and installation problems are covered in [Troubleshooting](install.md#troubleshooting).
+
+If the image views stop unexpectedly and show **Reload views**, use that button to reopen them from the current study. Study notes and saving remain available while the views recover. Completed edits and undo history remain in the running server; an unfinished gesture may need to be repeated.

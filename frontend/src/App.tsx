@@ -11,6 +11,7 @@ import { mergeMaskSlice } from './maskSlice';
 import { countFrameLocks, isSliceLocked, lockedSlices } from './lockScope';
 import { Inspector, StudyPanel, tools } from './Panels';
 import ViewportGrid from './ViewportGrid';
+import ViewerErrorBoundary from './ViewerErrorBoundary';
 import CinePreview from './CinePreview';
 import AnnotationTimeline from './AnnotationTimeline';
 import TemporalPropagation from './TemporalPropagation';
@@ -94,6 +95,7 @@ export default function App() {
   }, []);
   const [search, setSearch] = useState('');
   const [viewerReady, setViewerReady] = useState(false);
+  const [viewerFailed, setViewerFailed] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [fps, setFps] = useState(10);
   const [loop, setLoop] = useState(true);
@@ -920,6 +922,14 @@ export default function App() {
               <button title="Fit all views · R" aria-label="Fit all views" onClick={() => viewer.current?.fit()}><RotateCcw size={15} /></button></div>
           </div>
           <div className="viewer-region">
+            <ViewerErrorBoundary key={project.id} busy={busy} onError={() => {
+              viewer.current = null; setViewerReady(false); setViewerFailed(true);
+              drawing.current = false; pausePlayback(); setPreviewOpen(false);
+              awaitingViewer.current = null; setLoading('');
+            }} onRecover={async () => {
+              await refresh(project.id);
+              if (projectRef.current?.id === project.id) setTool('crosshair');
+            }}>
             <ViewportGrid key={project.id} project={project} time={time} playing={playing} image={data.image} masks={data.masks} reference={data.reference}
               position={position} setPosition={setLocation} tool={tool} structure={selected} layers={layers} onLayers={setLayers} windowRange={windowRange}
               busy={busy} acceptsPoints={acceptsPoints} pendingPoints={pendingPoints.length ? pendingPoints : pendingPoint ? [pendingPoint] : []} brushRadius={brushRadius}
@@ -935,8 +945,10 @@ export default function App() {
               onStroke={(points, erase) => void edit('brush', { time, slice: position[2], organ: selected, points, erase, radius: brushRadius })}
               onReady={(medical) => {
                 viewer.current = medical; setViewerReady(!!medical);
+                if (medical) setViewerFailed(false);
                 if (medical && awaitingViewer.current === medical.project.id) { awaitingViewer.current = null; setLoading(''); }
               }} onError={(message) => { awaitingViewer.current = null; setLoading(''); error(new Error(message)); }} />
+            </ViewerErrorBoundary>
             {loading && <div className="loading-scrim" role="status" aria-live="polite" data-testid="study-loading">
               <LoaderCircle className="spin" size={25} /><strong>{loading}</strong>
               <span>Opening your study. Editing resumes when the linked views are ready.</span></div>}
@@ -1014,7 +1026,7 @@ export default function App() {
       windowRange={windowRange} layers={layers} peek={peekOriginal} canNavigate={!busy && !drawing.current}
       onNavigate={frame => void changeTime(frame)} onClose={() => setPreviewOpen(false)} />}
     <footer className="app-statusbar">
-      <span><i className={`status-dot ${viewerReady ? 'ready' : ''}`} />{viewerReady ? 'Viewer ready' : loading ? 'Loading study' : 'Preparing viewer'}</span>
+      <span><i className={`status-dot ${viewerReady ? 'ready' : ''}`} />{viewerReady ? 'Viewer ready' : loading ? 'Loading study' : viewerFailed ? 'Views need reloading' : 'Preparing viewer'}</span>
       {project && <><span className="status-divider" /><span>{project.spacing.map((value) => value.toFixed(2)).join(' × ')} mm</span>
         <span className="status-divider" /><span>I {position[0].toFixed(1)} · J {position[1].toFixed(1)} · K {position[2]}</span></>}
       <span className="header-spacer" />

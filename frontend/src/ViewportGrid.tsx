@@ -3,7 +3,7 @@ import { Expand, Minimize2, RotateCcw, RotateCw, FlipHorizontal2, FlipVertical2,
 import { MedicalViewer } from './viewer';
 import { nearestPixel, pixelStroke } from './pixelBrush';
 import { lassoSpans } from './lasso';
-import { boundaries, selectBoundary, type XY, type ContourPreview, type ContourSelection } from './contourEdit';
+import { boundaries, contourArc, selectBoundary, type XY, type ContourPreview, type ContourSelection } from './contourEdit';
 import { isSliceLocked } from './lockScope';
 import { scanAxesMatchPatientAxes } from './scanViewGeometry';
 import type { OrientationAction, SliceViewName } from './viewOrientation';
@@ -51,7 +51,8 @@ export default function ViewportGrid(props: Props) {
   const gesture = useRef<{ pointerId: number; start: [number, number]; points: [number, number][]; tool: Tool; positive: boolean; index: number; scope: string } | null>(null);
   const animation = useRef<number | null>(null);
   const [contourHover, setContourHover] = useState<ContourSelection | null>(null);
-  const [contourPreview, setContourPreview] = useState<ContourPreview | null>(null);
+  const [contourResult, setContourResult] = useState<{ selection: ContourSelection; preview: ContourPreview } | null>(null);
+  const contourPreview = contourResult?.selection === contourHover ? contourResult?.preview : null;
   const contourSession = useRef<{ worker: Worker; origin: XY; revision: number; scope: string;
     selection: ContourSelection; waiting: boolean; next: XY | null; finishing: boolean; id: number } | null>(null);
   const contourLoops = useMemo(() => {
@@ -129,7 +130,7 @@ export default function ViewportGrid(props: Props) {
 
   function cancelGesture() {
     contourSession.current?.worker.terminate(); contourSession.current = null;
-    setContourPreview(null); setContourHover(null);
+    setContourResult(null); setContourHover(null);
     const active = gesture.current; gesture.current = null; setStroke([]); setHover(null);
     latest.current.onGesture(false);
     if (active && elements.current.native?.hasPointerCapture(active.pointerId)) {
@@ -171,13 +172,14 @@ export default function ViewportGrid(props: Props) {
     const session = { worker, origin: [index[0], index[1]] as XY, revision: props.project.revision,
       scope: `${props.project.id}:${props.time}:${props.structure}:${props.position[2]}`, selection,
       waiting: true, next: null as XY | null, finishing: false, id: 1 };
-    contourSession.current = session; setContourHover(selection);
+    contourSession.current?.worker.terminate();
+    contourSession.current = session; setContourResult(null); setContourHover(selection);
     worker.onmessage = event => {
       if (contourSession.current !== session) return;
       session.waiting = false;
       if (event.data.error) { cancelGesture(); latest.current.onError(event.data.error); return; }
       const preview = event.data.preview as ContourPreview;
-      setContourPreview(preview);
+      setContourResult({ selection, preview });
       if (session.next) { const delta = session.next; session.next = null; moveContour(delta); return; }
       if (session.finishing) {
         const current = latest.current;
@@ -407,11 +409,8 @@ export default function ViewportGrid(props: Props) {
         <polyline fill="none" stroke="#ffffff" strokeOpacity=".55" strokeDasharray="4 4" strokeWidth="1.5"
           points={contourHover.points.map(([x, y]) => viewer.current!.indexToCanvas(name, [x, y, props.position[2]]).join(',')).join(' ')} />
         <polyline fill="none" stroke={contourPreview && !contourPreview.valid ? '#ff9d8f' : contourPreview?.assisted ? '#69f5c6' : '#ffe28a'} strokeWidth="2.5"
-          points={Array.from({ length: Math.min(contourHover.points.length, Math.ceil(props.contourRadius) * 2 + 1) }, (_, k) => {
-            const index = (contourHover.anchor - Math.ceil(props.contourRadius) + k + contourHover.points.length) % contourHover.points.length;
-            const [x, y] = (contourPreview?.points ?? contourHover.points)[index];
-            return viewer.current!.indexToCanvas(name, [x, y, props.position[2]]).join(',');
-          }).join(' ')} />
+          points={contourArc(contourPreview?.points ?? contourHover.points, contourHover.anchor, props.contourRadius)
+            .map(([x, y]) => viewer.current!.indexToCanvas(name, [x, y, props.position[2]]).join(',')).join(' ')} />
         {contourPreview?.valid && contourPreview.targets.map(target => {
           const [x,y] = viewer.current!.indexToCanvas(name,[...target.point,props.position[2]]);
           return <circle key={target.index} cx={x} cy={y} r="2" fill="#69f5c6" data-testid="contour-snap-target" />;

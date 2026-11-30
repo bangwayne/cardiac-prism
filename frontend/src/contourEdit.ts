@@ -53,6 +53,16 @@ export function selectBoundary(loops: XY[][], point: XY): ContourSelection | nul
   return selected;
 }
 
+/** The highlighted arc wraps around a loop; small loops are shown in full. */
+export function contourArc(points: XY[], anchor: number, radius: number): XY[] {
+  const length = points.length;
+  if (!length) return [];
+  const reach = Math.max(0, Math.ceil(radius));
+  if (reach * 2 + 1 >= length) return [...points, points[0]];
+  return Array.from({ length: reach * 2 + 1 }, (_, offset) =>
+    points[((anchor - reach + offset) % length + length) % length]);
+}
+
 function countRegions(mask: Uint8Array, width: number, height: number, foreground: boolean): number {
   const seen = new Uint8Array(mask.length), queue = new Int32Array(mask.length);
   let regions = 0;

@@ -126,6 +126,9 @@ select option { background: #101925; color: var(--text); }
 .history-tools button { display: flex; align-items: center; justify-content: center; width: 28px; height: 31px; color: #8ba2b7; border-radius: 4px; }
 .history-tools button:hover:not(:disabled) { background: #26374c; }
 .viewer-region { position: relative; flex: 1; min-height: 0; }
+.viewer-recovery { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 24px; text-align: center; background: var(--panel); border: 1px solid var(--border); border-radius: 6px; font-size: 14px; }
+.viewer-recovery strong { font-size: 18px; }
+.viewer-recovery p { margin: 0; max-width: 480px; line-height: 1.5; }
 .viewport-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); gap: 10px; height: 100%; }
 .viewport-pane { position: relative; container-type: inline-size; display: flex; flex-direction: column; min-width: 0; min-height: 0; border: 1px solid #263646; border-radius: 6px; overflow: hidden; background: #070b11; }
 .viewport-pane:first-child { border-color: #375b5b; }
